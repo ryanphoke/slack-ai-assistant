@@ -15,6 +15,8 @@ oauth_config:
   scopes:
     bot:
       - app_mentions:read   # @docs-assistant in channels
+      - channels:history    # follow-up replies in the bot's threads (public channels)
+      - groups:history      # ... and private channels
       - chat:write          # post and edit answers
       - im:history          # read direct messages sent to the bot
       - im:read
@@ -24,6 +26,8 @@ settings:
   event_subscriptions:
     bot_events:
       - app_mention
+      - message.channels
+      - message.groups
       - message.im
       - reaction_added
       - reaction_removed

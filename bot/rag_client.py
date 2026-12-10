@@ -2,6 +2,7 @@
 
 The backend answers with Server-Sent Events, one JSON object per ``data:`` line:
 
+    {"type": "rewrite", "query": "..."}                follow-ups only: what was searched for
     {"type": "sources", "sources": [{"n": 1, "document": ..., "title": ..., "location": ...}]}
     {"type": "block"}                                   a new text block starts
     {"type": "delta", "text": "..."}                    answer text
@@ -42,6 +43,7 @@ class Answer:
     question: str
     sources: list[dict] = field(default_factory=list)
     segments: list[Segment] = field(default_factory=list)
+    search_query: str | None = None  # set for follow-ups: the standalone question searched for
     status: str | None = None  # set by the "done" event
     error: str | None = None
     done: dict = field(default_factory=dict)
@@ -49,7 +51,9 @@ class Answer:
     # -- folding events ----------------------------------------------------
     def apply(self, ev: dict) -> None:
         kind = ev.get("type")
-        if kind == "sources":
+        if kind == "rewrite":
+            self.search_query = ev.get("query")
+        elif kind == "sources":
             self.sources = ev.get("sources", [])
         elif kind == "block":
             self.segments.append(Segment())
@@ -127,9 +131,12 @@ class RagClient:
             transport=transport,
         )
 
-    def stream(self, question: str) -> Iterator[dict]:
+    def stream(self, question: str, history: list[dict] | None = None) -> Iterator[dict]:
+        payload: dict = {"question": question}
+        if history:
+            payload["history"] = history
         try:
-            with self._http.stream("POST", "/api/ask", json={"question": question}) as r:
+            with self._http.stream("POST", "/api/ask", json=payload) as r:
                 if r.status_code != 200:
                     r.read()
                     raise RagError(f"backend returned HTTP {r.status_code}: {r.text[:300]}")
@@ -137,11 +144,13 @@ class RagClient:
         except httpx.HTTPError as e:
             raise RagError(f"could not reach the docs backend: {e}") from e
 
-    def ask(self, question: str, on_event: Callable[[Answer], None] | None = None) -> Answer:
+    def ask(self, question: str, on_event: Callable[[Answer], None] | None = None,
+            history: list[dict] | None = None) -> Answer:
         """Ask a question; ``on_event`` is called with the partial answer after
-        every event, so callers can render progress."""
+        every event, so callers can render progress. ``history`` is earlier
+        turns of the conversation ([{"question", "answer"}], oldest first)."""
         answer = Answer(question=question)
-        for ev in self.stream(question):
+        for ev in self.stream(question, history):
             answer.apply(ev)
             if on_event:
                 on_event(answer)

@@ -10,6 +10,7 @@ RUN pip install -r requirements.txt
 
 COPY bot ./bot
 COPY tests ./tests
+COPY eval ./eval
 
 RUN useradd --create-home bot
 USER bot

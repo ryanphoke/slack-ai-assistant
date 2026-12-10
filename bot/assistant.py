@@ -26,6 +26,9 @@ HELP_TEXT = (
     "and if the docs don't cover it I'll say so instead of guessing."
 )
 
+# A top-level DM counts as a follow-up of the previous one within this window.
+DM_CONTEXT_MINUTES = 15
+
 UP_REACTIONS = {"+1", "thumbsup"}
 DOWN_REACTIONS = {"-1", "thumbsdown"}
 
@@ -96,6 +99,8 @@ class Assistant:
             client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=HELP_TEXT)
             return
 
+        history = self._history(channel, event.get("thread_ts"), threaded)
+
         text, blocks = searching_message()
         placeholder = client.chat_postMessage(
             channel=channel, thread_ts=thread_ts, text=text, blocks=blocks
@@ -119,7 +124,7 @@ class Assistant:
                 log.debug("progress update failed", exc_info=True)
 
         try:
-            answer = self.rag.ask(question, on_event=on_event)
+            answer = self.rag.ask(question, on_event=on_event, history=history)
         except RagError as e:
             log.warning("RAG backend error: %s", e)
             answer = Answer(question=question, status="error", error=str(e))
@@ -144,8 +149,34 @@ class Assistant:
                 for s in (answer.sources[i] for i in answer.cited)
             ] if outcome == "answered" else [],
             model=answer.done.get("model"), cost_usd=answer.done.get("cost_usd"),
-            total_ms=answer.done.get("total_ms"),
+            total_ms=answer.done.get("total_ms"), search_query=answer.search_query,
         )
+
+    def _history(self, channel: str, thread_ts: str | None, threaded: bool) -> list[dict]:
+        """Earlier answered turns this question may follow up on: the thread it was
+        asked in, or for a top-level DM, the last few minutes of that DM."""
+        if self.store is None or (threaded and not thread_ts):
+            return []  # a new top-level question in a channel starts fresh
+        try:
+            if thread_ts:
+                rows = self.store.history(channel, thread_ts)
+            else:
+                rows = self.store.history(channel, None, since_minutes=DM_CONTEXT_MINUTES)
+        except Exception:  # noqa: BLE001 - answer without context rather than fail
+            log.exception("Could not load conversation history")
+            return []
+        return [{"question": r["question"], "answer": r["answer"]} for r in rows]
+
+    def is_bot_thread(self, channel: str, thread_ts: str | None) -> bool:
+        """True if the bot has answered in this thread, so un-mentioned replies
+        there are follow-up questions for it."""
+        if not thread_ts or self.store is None:
+            return False
+        try:
+            return self.store.bot_in_thread(channel, thread_ts)
+        except Exception:  # noqa: BLE001
+            log.exception("Could not check thread")
+            return False
 
     def _record(self, **row) -> None:
         if self.store is None:

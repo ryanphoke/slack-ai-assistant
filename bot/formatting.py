@@ -225,6 +225,9 @@ def final_message(answer: Answer, links: DocLinks, require_citations: bool = Tru
     footer = FEEDBACK_HINT
     if took := _fmt_seconds(answer.done.get("total_ms")):
         footer += f" · answered in {took}"
+    if answer.search_query and answer.search_query.strip() != answer.question.strip():
+        # Follow-up: show how the question was read, so a wrong reading is easy to spot.
+        footer += f"\n:link: Read as: _{_escape(answer.search_query)}_"
     blocks = [
         *_sections(text),
         *_sections(sources_mrkdwn(cited, links)),

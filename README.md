@@ -6,6 +6,12 @@ Your team asks questions in Slack, and the bot answers in a thread from your com
 
 ![Asking the docs assistant a question in Slack and getting a cited answer](docs/demo.gif)
 
+| Right answer, right source | Refuses what the docs don't cover | Follow-ups in a thread | Speed and cost |
+|---|---|---|---|
+| **12/12** in-scope questions answered, citing the correct document | **8/8** off-topic questions refused, 7 of them before any LLM call | **4/4** handled ("what about in Tokyo?") | **1.9 s** median answer · **about 1¢** per answer with `claude-opus-5-5` |
+
+From a 24-question run through the real pipeline ([eval/run_eval.py](eval/run_eval.py)); full results in [docs/eval_results.md](docs/eval_results.md). The run cost $0.18.
+
 **Stack:** Slack Bolt for Python (Socket Mode) · FastAPI + PostgreSQL/pgvector RAG backend ([rag-document-assistant](https://github.com/ryanphoke/rag-document-assistant)) · Claude API with built-in citations · Docker Compose · GitHub Actions
 
 ---
@@ -13,7 +19,8 @@ Your team asks questions in Slack, and the bot answers in a thread from your com
 ## Features
 
 - **Ask in Slack.** @mention the bot in any channel it's been added to, or send it a direct message.
-- **Threaded replies.** Channel answers go into a thread under the question, so channels stay readable. A follow-up question asked inside the thread is answered in the same thread.
+- **Threaded replies.** Channel answers go into a thread under the question, so channels stay readable.
+- **Follow-up questions.** Reply in the bot's thread, with no @mention needed, and it answers in context: after a question about the home office stipend, *"and is there one every year?"* is understood as being about the stipend. The backend rewrites the follow-up into a standalone question for search, and shows how it read it (*"Read as: Is there a home office stipend every year?"*) so a misreading is easy to spot. Answers still have to cite the docs; earlier answers in the thread are context, never a source. In a DM, messages within 15 minutes of each other count as one conversation.
 - **Citations that link to the source.** Each claim ends with a numbered marker, like `[1]`, that links straight to the cited document, down to the Markdown heading or PDF page. A *Sources* list follows the answer.
 - **Live answers.** The bot posts *"Searching the docs…"* right away, then edits that message as the answer streams in, so nobody stares at a silent channel for five seconds.
 - **No guessing.** There are three layers:
@@ -42,12 +49,12 @@ flowchart LR
   U -- "👍 / 👎 reaction" --> S -- reaction event --> B -- feedback --> PG
 ```
 
-1. The bot receives an `app_mention` or a direct-message event over Socket Mode and posts a placeholder reply in a thread.
-2. It sends the question to the RAG backend's streaming `/api/ask` endpoint. The backend runs hybrid search (vector plus BM25 keyword), drops passages below the similarity threshold, and sends the rest to Claude as `search_result` blocks with citations enabled.
+1. The bot receives an `app_mention`, a direct message, or a reply in one of its own threads over Socket Mode, and posts a placeholder reply in a thread.
+2. It sends the question to the RAG backend's streaming `/api/ask` endpoint, along with the earlier questions and answers from the thread, which it reads from its own log. If there is history, the backend first rewrites the question into a standalone search query. It then runs hybrid search (vector plus BM25 keyword), drops passages below the similarity threshold, and sends the rest to Claude as `search_result` blocks with citations enabled. The earlier turns go along too, as conversation context.
 3. The bot folds the stream into an answer, converts Claude's Markdown to Slack `mrkdwn`, turns each citation into a numbered link (`DOCS_BASE_URL` + file name + `#heading` or `#page=N`), and edits the placeholder into the final message.
 4. Each reply is stored in `slack_answers`, keyed by its Slack message timestamp. When someone adds or removes a 👍 or 👎 on that message, `reaction_added` and `reaction_removed` events update `slack_feedback`.
 
-The backend is [rag-document-assistant](https://github.com/ryanphoke/rag-document-assistant), included as a git submodule. It is used unchanged; the bot only calls its HTTP API. Its README covers retrieval, the evals (20/20 retrieval, 99% of claims supported), and cost (about 2.5 cents per answer).
+The backend is [rag-document-assistant](https://github.com/ryanphoke/rag-document-assistant), included as a git submodule; the bot only calls its HTTP API. Follow-up support (the optional `history` field on `/api/ask`) was added to the backend for this project; requests without it behave exactly as before. The backend's README covers retrieval and its own evals (20/20 retrieval, 99% of claims supported).
 
 ## Quick start
 
@@ -83,14 +90,16 @@ What the manifest sets up, if you'd rather configure the app by hand:
 | Setting | Value |
 |---|---|
 | Socket Mode | Enabled |
-| Bot token scopes | `app_mentions:read`, `chat:write`, `im:history`, `im:read`, `im:write`, `reactions:read` |
-| Bot events | `app_mention`, `message.im`, `reaction_added`, `reaction_removed` |
+| Bot token scopes | `app_mentions:read`, `channels:history`, `groups:history`, `chat:write`, `im:history`, `im:read`, `im:write`, `reactions:read` |
+| Bot events | `app_mention`, `message.channels`, `message.groups`, `message.im`, `reaction_added`, `reaction_removed` |
 | App Home | Messages tab on, with "Allow users to send messages" checked |
+
+`channels:history` and `groups:history` let the bot see replies in its own threads, so follow-ups don't need an @mention. It ignores every other channel message. Drop those two scopes and events if you'd rather have it respond only to @mentions.
 
 If the bot doesn't respond:
 - Check `docker compose logs bot`. A missing scope shows up there as `missing_scope`.
-- After changing scopes or events, reinstall the app (**Install App** > **Reinstall**).
-- In channels, the bot only sees messages that @mention it, and it must be a member of the channel.
+- After changing scopes or events (for example after updating to a newer manifest), reinstall the app (**Install App** > **Reinstall**).
+- In channels, the bot must be a member of the channel. It answers @mentions and replies in threads it has already answered in.
 - If DMs say *"Sending messages to this app has been turned off"*, enable the Messages tab under **App Home**.
 
 ## Using your own documents
@@ -119,19 +128,22 @@ The demo documents describe **Brightwater Labs, a fictional company**: an employ
 docker compose exec bot python -m bot.report
 ```
 
+Real output from the demo workspace after a first round of testing:
+
 ```
 Slack assistant feedback
 ========================
-Questions:  42  (answered 35, not in docs 6, errors 1)
-Votes:      +21 / -3  (88% helpful)
-
-Recent thumbs-down (review these answers):
-  2026-12-07  -1  [answered] can I expense a train ticket upgrade?
-      cited: Expense & Travel Policy
+Questions:  13  (answered 9, not in docs 4, errors 0)
+Votes:      +1 / -0  (100% helpful)
 
 Not in the docs (candidates for new documentation):
-  2026-12-08  what's the dress code for customer visits?
+  2026-12-10  Do we get holiday bonuses?
+  2026-12-10  What are we having for lunch today?
+  2026-12-10  What’s our dress code?
+  2026-12-10  What’s our dress code?
 ```
+
+Thumbs-down answers are listed with the documents they cited, so you can tell a retrieval miss from a gap in the docs. Questions the docs couldn't answer are a ready-made to-do list for documentation. Asked twice? Probably worth writing down.
 
 The raw data is in two tables, `slack_answers` and `slack_feedback`. Answers record the question, the status, the cited documents with their links, the model, the cost and the latency. You can query them in the same database as the backend:
 
@@ -160,8 +172,14 @@ All settings are environment variables, set in `.env`. See [.env.example](.env.e
 ```bash
 python -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -r requirements.txt pytest ruff
-pytest -q          # 44 tests, no network: fake Slack client + scripted SSE backend
+pytest -q          # 53 tests, no network: fake Slack client + scripted SSE backend
 ruff check .
+```
+
+To rerun the end-to-end eval behind the numbers at the top (it calls Claude, about 20¢ a run):
+
+```bash
+docker compose run --rm -T bot python eval/run_eval.py > docs/eval_results.md
 ```
 
 To see what the bot would post, without Slack (the backend must be running):
@@ -190,9 +208,30 @@ bot/
   ask.py          CLI: print the Slack message for a question
   report.py       CLI: feedback report
 data/docs/        demo documents (fictional company)
+eval/             end-to-end eval: questions + runner
 rag-document-assistant/   RAG backend (git submodule)
 slack-app-manifest.yml    one-paste Slack app configuration
 ```
+
+## Deploying
+
+Socket Mode makes hosting simple: the bot only makes **outbound** connections, to Slack and to the backend. There's no public URL, inbound port, TLS certificate or load balancer to set up.
+
+- **A small VM** (for example a $5–10/month droplet or Lightsail instance; idle, the whole stack uses about 500 MB of memory, and 2 GB leaves room for indexing): install Docker, copy `.env`, and run `docker compose up -d`. The `restart: unless-stopped` policy brings the bot back after a reboot. Close every inbound port except SSH; the backend's port 8000 doesn't need to be public either.
+- **A platform such as Railway, Render or Fly.io:** deploy `bot` as a worker (no HTTP port) and the backend as a private service, with a managed Postgres that has the `pgvector` extension.
+- **Behind a company firewall:** it works as-is, as long as outbound HTTPS to `slack.com` and `api.anthropic.com` is allowed.
+
+For production use, also back up the Postgres volume (it holds the index and the feedback log), and use a separate Slack app per environment so test messages don't land in the real workspace.
+
+## Limitations and next steps
+
+What this version deliberately doesn't do, and what it would take:
+
+- **Everyone sees every document.** There is no per-channel or per-team access control, so this suits company-wide docs such as handbooks and policies. Restricting HR or finance docs to certain channels would mean tagging documents with an audience at ingest time and filtering retrieval by the channel the question came from.
+- **Documents are re-indexed by hand.** Nothing syncs from Confluence, Notion or Google Drive yet. The next step is a scheduled job that pulls changed pages through those APIs and runs the existing ingest. Unchanged files are already skipped by hash.
+- **One workspace, one process.** The bot runs with a single bot token, which is right for an internal tool. Offering it to many companies would need Slack's OAuth install flow, a token store per workspace, and separate document sets per customer.
+- **Follow-ups see the bot's own Q&A, not the whole thread.** If people discuss something among themselves in the thread and then ask the bot, it only knows its earlier questions and answers. It also answers every reply in its threads, including ones meant for a colleague; teams that mind can drop the `channels:history` scope and @mention the bot for follow-ups.
+- **Answers are in English and text only.** Scanned PDFs (images without a text layer) aren't indexed, and tables in PDFs lose their layout.
 
 ## Recording the demo GIF
 

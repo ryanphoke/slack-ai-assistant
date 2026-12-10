@@ -46,6 +46,10 @@ CREATE TABLE IF NOT EXISTS slack_feedback (
     reaction    TEXT NOT NULL,
     UNIQUE (answer_id, user_id, vote)     -- mirrors Slack: one of each reaction per person
 );
+
+-- For follow-ups: what the backend actually searched for.
+ALTER TABLE slack_answers ADD COLUMN IF NOT EXISTS search_query TEXT;
+CREATE INDEX IF NOT EXISTS slack_answers_thread ON slack_answers (channel_id, thread_ts, created_at);
 """
 
 
@@ -55,6 +59,9 @@ class Store(Protocol):
                      vote: int, reaction: str) -> bool: ...
     def remove_feedback(self, channel_id: str, message_ts: str, user_id: str,
                         vote: int) -> bool: ...
+    def history(self, channel_id: str, thread_ts: str | None,
+                since_minutes: int | None = None, limit: int = 4) -> list[dict]: ...
+    def bot_in_thread(self, channel_id: str, thread_ts: str) -> bool: ...
 
 
 class PostgresStore:
@@ -100,6 +107,32 @@ class PostgresStore:
                 (channel_id, message_ts, user_id, vote),
             )
             return cur.rowcount > 0
+
+    # -- conversation history ---------------------------------------------
+    def history(self, channel_id, thread_ts, since_minutes=None, limit=4) -> list[dict]:
+        """Earlier answered questions in a thread (or, with thread_ts None, the
+        recent top-level DM conversation), oldest first."""
+        where = ["channel_id = %(c)s", "status = 'answered'", "answer IS NOT NULL"]
+        if thread_ts:
+            where.append("thread_ts = %(t)s")
+        else:
+            where.append("thread_ts IS NULL")
+        if since_minutes:
+            where.append("created_at > now() - make_interval(mins => %(m)s)")
+        with self.pool.connection() as conn:
+            rows = conn.execute(
+                f"""SELECT question, answer FROM slack_answers WHERE {' AND '.join(where)}
+                    ORDER BY created_at DESC LIMIT %(n)s""",
+                {"c": channel_id, "t": thread_ts, "m": since_minutes, "n": limit},
+            ).fetchall()
+        return list(reversed(rows))
+
+    def bot_in_thread(self, channel_id, thread_ts) -> bool:
+        with self.pool.connection() as conn:
+            return conn.execute(
+                "SELECT 1 FROM slack_answers WHERE channel_id = %s AND thread_ts = %s LIMIT 1",
+                (channel_id, thread_ts),
+            ).fetchone() is not None
 
     # -- reporting ---------------------------------------------------------
     def summary(self) -> dict:

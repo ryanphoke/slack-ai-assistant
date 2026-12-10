@@ -132,3 +132,64 @@ def test_irrelevant_reactions_ignored(slack, store, links):
 
 def test_sse_helper_roundtrip():
     assert sse({"a": 1}) == b'data: {"a": 1}\n\n'
+
+
+# -- Follow-ups -------------------------------------------------------------
+
+FOLLOW_UP_DONE = [
+    {"type": "rewrite", "query": "Does the PTO policy apply to contractors?"},
+    *ANSWERED[:-1],
+    {"type": "done", "status": "answered", "total_ms": 3000},
+]
+
+
+def test_follow_up_in_thread_sends_history_and_shows_reading(slack, store, links):
+    sent: list[dict] = []
+    bot = make_assistant(rag_returning(ANSWERED), store, links)
+    bot.handle_question(slack, MENTION)                       # starts thread 100.0001
+    assert store.answers[("C1", "200.0001")]["thread_ts"] == "100.0001"
+
+    bot.rag = rag_returning(FOLLOW_UP_DONE, requests=sent)
+    bot.handle_question(slack, {**MENTION, "ts": "101.0", "thread_ts": "100.0001",
+                                "text": "what about contractors?"})
+    assert sent[0]["question"] == "what about contractors?"
+    assert sent[0]["history"] == [{"question": "how many vacation days do new hires get?",
+                                   "answer": store.answers[("C1", "200.0001")]["answer"]}]
+    footer = slack.updates[-1]["blocks"][-1]["elements"][0]["text"]
+    assert "Read as: _Does the PTO policy apply to contractors?_" in footer
+    assert store.answers[("C1", "200.0002")]["search_query"] == "Does the PTO policy apply to contractors?"
+
+
+def test_new_channel_question_sends_no_history(slack, store, links):
+    sent: list[dict] = []
+    bot = make_assistant(rag_returning(ANSWERED, requests=sent), store, links)
+    bot.handle_question(slack, MENTION)
+    bot.handle_question(slack, {**MENTION, "ts": "300.0"})   # another top-level mention
+    assert all("history" not in r for r in sent)
+
+
+def test_dm_follow_up_uses_recent_dm_history(slack, store, links):
+    sent: list[dict] = []
+    bot = make_assistant(rag_returning(ANSWERED, requests=sent), store, links)
+    dm = {**MENTION, "channel": "D1", "text": "pto?"}
+    bot.handle_question(slack, dm, threaded=False)
+    bot.handle_question(slack, {**dm, "ts": "102.0", "text": "and sick days?"}, threaded=False)
+    assert "history" not in sent[0]
+    assert sent[1]["history"][0]["question"] == "pto?"
+
+
+def test_not_found_turns_are_not_history(slack, store, links):
+    sent: list[dict] = []
+    bot = make_assistant(rag_returning(NOT_FOUND), store, links)
+    bot.handle_question(slack, MENTION)
+    bot.rag = rag_returning(ANSWERED, requests=sent)
+    bot.handle_question(slack, {**MENTION, "ts": "101.0", "thread_ts": "100.0001"})
+    assert "history" not in sent[0]
+
+
+def test_is_bot_thread(slack, store, links):
+    bot = make_assistant(rag_returning(ANSWERED), store, links)
+    assert not bot.is_bot_thread("C1", "100.0001")
+    bot.handle_question(slack, MENTION)
+    assert bot.is_bot_thread("C1", "100.0001")
+    assert not bot.is_bot_thread("C1", None) and not bot.is_bot_thread("C2", "100.0001")

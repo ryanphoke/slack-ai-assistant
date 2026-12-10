@@ -19,6 +19,9 @@ class RecordingAssistant:
     def handle_reaction(self, event, bot_user_id, added):
         self.reactions.append((event, bot_user_id, added))
 
+    def is_bot_thread(self, channel, thread_ts):
+        return (channel, thread_ts) == ("C1", "50.0")
+
 
 @pytest.fixture
 def wired():
@@ -73,3 +76,20 @@ def test_reactions_routed_with_bot_user_id(wired):
     dispatch(app, {"type": "reaction_removed", "user": "U1", "reaction": "+1", "item": item,
                    "item_user": "UBOT"})
     assert [(b, added) for _, b, added in a.reactions] == [("UBOT", True), ("UBOT", False)]
+
+
+def test_unmentioned_reply_in_bot_thread_is_a_follow_up(wired):
+    app, a = wired
+    reply = {"type": "message", "channel_type": "channel", "channel": "C1", "user": "U1",
+             "ts": "60.0", "thread_ts": "50.0", "text": "what about contractors?"}
+    dispatch(app, reply)
+    assert [(e["ts"], t) for e, t in a.questions] == [("60.0", True)]
+
+
+def test_channel_replies_elsewhere_or_with_mention_are_not_handled_here(wired):
+    app, a = wired
+    base = {"type": "message", "channel_type": "channel", "channel": "C1", "user": "U1",
+            "ts": "61.0", "text": "hi"}
+    dispatch(app, {**base, "thread_ts": "999.0"})                          # someone else's thread
+    dispatch(app, {**base, "thread_ts": "50.0", "text": "<@UBOT> again"})  # app_mention handles it
+    assert a.questions == []

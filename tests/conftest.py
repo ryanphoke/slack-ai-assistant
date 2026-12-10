@@ -60,11 +60,13 @@ NO_ANSWER = [
 
 
 def rag_returning(events: list[dict] | None = None, status: int = 200, body: bytes | None = None,
-                  error: Exception | None = None) -> RagClient:
+                  error: Exception | None = None, requests: list | None = None) -> RagClient:
     def handler(request: httpx.Request) -> httpx.Response:
         if error:
             raise error
         assert request.url.path == "/api/ask"
+        if requests is not None:
+            requests.append(json.loads(request.read()))
         return httpx.Response(status, content=body if body is not None else sse(*(events or [])),
                               headers={"content-type": "text/event-stream"})
 
@@ -107,6 +109,16 @@ class MemoryStore:
             self.votes.remove(key)
             return True
         return False
+
+    def history(self, channel_id, thread_ts, since_minutes=None, limit=4) -> list[dict]:
+        rows = [r for r in self.answers.values()
+                if r["channel_id"] == channel_id and r.get("thread_ts") == thread_ts
+                and r["status"] == "answered"]
+        return [{"question": r["question"], "answer": r["answer"]} for r in rows][-limit:]
+
+    def bot_in_thread(self, channel_id, thread_ts) -> bool:
+        return any(r["channel_id"] == channel_id and r.get("thread_ts") == thread_ts
+                   for r in self.answers.values())
 
 
 @pytest.fixture

@@ -45,11 +45,21 @@ def build_app(s: Settings, assistant: Assistant, **app_kwargs) -> App:
 
     @app.event("message")
     def on_message(event, client, context):
-        # Direct messages only; ignore edits, joins, bot posts and channel chatter
-        # (channel questions arrive as app_mention events instead).
-        if event.get("channel_type") != "im" or event.get("subtype") or event.get("bot_id"):
+        # Ignore edits, joins and bot posts (including the bot's own).
+        if event.get("subtype") or event.get("bot_id"):
             return
-        assistant.handle_question(client, event, team_id=context.get("team_id"), threaded=False)
+        team_id = context.get("team_id")
+        if event.get("channel_type") == "im":
+            assistant.handle_question(client, event, team_id=team_id, threaded=False)
+            return
+        # In channels, a reply in a thread the bot already answered in is a
+        # follow-up, with or without an @mention. Everything else in channels is
+        # ignored: new questions arrive as app_mention events.
+        bot_mention = f"<@{context.get('bot_user_id')}>"
+        if bot_mention in event.get("text", ""):
+            return  # handled by on_mention
+        if assistant.is_bot_thread(event["channel"], event.get("thread_ts")):
+            assistant.handle_question(client, event, team_id=team_id, threaded=True)
 
     @app.event("reaction_added")
     def on_reaction_added(event, context):
