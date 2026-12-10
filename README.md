@@ -133,8 +133,8 @@ Real output from the demo workspace after a first round of testing:
 ```
 Slack assistant feedback
 ========================
-Questions:  13  (answered 9, not in docs 4, errors 0)
-Votes:      +1 / -0  (100% helpful)
+Questions:  15  (answered 11, not in docs 4, errors 0)
+Votes:      +2 / -0  (100% helpful)
 
 Not in the docs (candidates for new documentation):
   2026-12-10  Do we get holiday bonuses?
