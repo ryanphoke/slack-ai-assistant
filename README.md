@@ -22,6 +22,8 @@ Your team asks questions in Slack, and the bot answers in a thread from your com
   3. The bot **refuses any answer that cites nothing**, as a final check.
 
   In every case the user sees the same plain reply: *"I couldn't find that in our docs, so I won't guess."*
+
+  <img src="docs/screenshots/not-found.png" alt="The bot replying &quot;I couldn't find that in our docs, so I won't guess&quot; to a question about the dress code" width="345">
 - **👍 / 👎 feedback.** Reactions on the bot's answers are logged to Postgres next to the question, the answer and the cited sources. Removing a reaction removes the vote. `python -m bot.report` lists the helpful rate, recent thumbs-down answers, and questions the docs couldn't answer, which is a to-do list for your documentation.
 - **No public URL needed.** Socket Mode connects out to Slack over a WebSocket, so the bot runs on a laptop or behind a firewall with no tunnel and no TLS setup.
 
