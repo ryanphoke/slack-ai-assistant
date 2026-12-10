@@ -77,6 +77,28 @@ def test_answer_has_linked_markers_and_sources(links):
     assert ":+1:" in footer and "4.2 s" in footer
 
 
+def cited(*parts) -> Answer:
+    """Answer from (text, [source indexes]) spans."""
+    events = [{"type": "sources", "sources": [PTO, EXPENSES]}]
+    for text, srcs in parts:
+        events += [{"type": "block"}, {"type": "delta", "text": text}]
+        events += [{"type": "citation", "source": s} for s in srcs]
+    return build([*events, {"type": "done", "status": "answered"}])
+
+
+def test_repeated_marker_on_same_line_is_merged(links):
+    a = cited(("Stipend is $1,000. Then $300 a year.", [0]), (" Submit receipts.", [0]))
+    body = final_message(a, links)[1][0]["text"]["text"]
+    assert body.count("[1]") == 1 and body.endswith("Submit receipts.<" + links.url(PTO) + "|[1]>")
+
+
+def test_markers_kept_across_lines_and_different_sources(links):
+    bullets = cited(("- Stipend is $1,000.", [0]), ("\n- Annual $300.", [0]))
+    assert final_message(bullets, links)[1][0]["text"]["text"].count("[1]") == 2
+    mixed = cited(("Stipend is $1,000.", [0]), (" Meals $75.", [1]), (" More.", [0]))
+    assert final_message(mixed, links)[1][0]["text"]["text"].count("|[1]>") == 2
+
+
 def test_sources_renumbered_in_citation_order(links):
     events = [
         {"type": "sources", "sources": [PTO, EXPENSES]},

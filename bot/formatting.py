@@ -90,10 +90,25 @@ def markdown_to_mrkdwn(md: str) -> str:
 
 def _with_markers(answer: Answer) -> str:
     """Answer Markdown with a citation token after each cited span (before any
-    trailing whitespace, so markers hug the sentence they support)."""
+    trailing whitespace, so markers hug the sentence they support).
+
+    Claude cites per span, so two sentences from the same source often arrive as
+    two spans: "A.[1] B.[1]". When the next cited span on the same line cites
+    the same sources, the marker is left to that span: "A. B.[1]"."""
+    segs = answer.segments
     pieces = []
-    for seg in answer.segments:
+    for i, seg in enumerate(segs):
         nums = sorted(set(seg.citations))
+        if nums:
+            # Text between this marker and the next span's marker.
+            between = seg.text[len(seg.text.rstrip()) :]
+            for later in segs[i + 1 :]:
+                if later.citations:
+                    between += later.text.rstrip()
+                    if "\n" not in between and sorted(set(later.citations)) == nums:
+                        nums = []  # same sources, same line: the later marker covers both
+                    break
+                between += later.text
         if not nums:
             pieces.append(seg.text)
             continue
