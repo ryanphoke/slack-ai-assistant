@@ -1,0 +1,34 @@
+# Paste into https://api.slack.com/apps > Create New App > From an app manifest.
+display_information:
+  name: Docs Assistant
+  description: Answers questions from our company docs, with citations.
+  background_color: "#1d4ed8"
+features:
+  app_home:
+    home_tab_enabled: false
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: false
+  bot_user:
+    display_name: docs-assistant
+    always_online: true
+oauth_config:
+  scopes:
+    bot:
+      - app_mentions:read   # @docs-assistant in channels
+      - chat:write          # post and edit answers
+      - im:history          # read direct messages sent to the bot
+      - im:read
+      - im:write
+      - reactions:read      # thumbs up / down feedback
+settings:
+  event_subscriptions:
+    bot_events:
+      - app_mention
+      - message.im
+      - reaction_added
+      - reaction_removed
+  interactivity:
+    is_enabled: false
+  org_deploy_enabled: false
+  socket_mode_enabled: true
+  token_rotation_enabled: false

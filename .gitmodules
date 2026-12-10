@@ -1,0 +1,3 @@
+[submodule "rag-document-assistant"]
+	path = rag-document-assistant
+	url = https://github.com/ryanphoke/rag-document-assistant.git

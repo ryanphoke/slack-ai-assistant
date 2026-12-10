@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  bot:
+    name: Lint + unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt pytest ruff
+      - run: ruff check .
+      - run: pytest -q
+
+  integration:
+    name: Stack + "not in the docs" path
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+
+      - name: Build images (backend is the rag-document-assistant submodule)
+        run: docker compose build backend bot
+
+      - name: Start database and API (indexes data/docs on first start)
+        run: |
+          docker compose up -d db backend
+          for i in $(seq 1 120); do
+            state=$(curl -sf localhost:8000/api/health | python3 -c "import json,sys; print(json.load(sys.stdin)['ingest'])" 2>/dev/null || true)
+            echo "ingest: ${state:-starting}"
+            [ "$state" = "done" ] && exit 0
+            [ "$state" = "failed" ] && break
+            sleep 5
+          done
+          docker compose logs backend
+          exit 1
+
+      # An off-topic question never reaches Claude (the relevance gate stops it),
+      # so this runs the real bot pipeline end to end with no API key and no cost.
+      - name: Off-topic question gets "not found"
+        run: |
+          out=$(docker compose run --rm --no-deps -e RAG_API_URL=http://backend:8000 bot \
+                python -m bot.ask "What is the airspeed of an unladen swallow?")
+          echo "$out"
+          echo "$out" | grep -q "couldn't find that in our docs"
+
+      - name: Backend logs on failure
+        if: failure()
+        run: docker compose logs backend

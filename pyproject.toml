@@ -1,0 +1,16 @@
+[project]
+name = "slack-ai-assistant"
+version = "1.0.0"
+description = "Slack bot that answers questions from company docs with citations, using a RAG backend"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+extend-exclude = ["rag-document-assistant"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]

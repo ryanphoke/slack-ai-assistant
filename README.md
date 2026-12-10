@@ -1,0 +1,212 @@
+# Slack AI Assistant for Company Docs (RAG with Citations)
+
+[![CI](https://github.com/ryanphoke/slack-ai-assistant/actions/workflows/ci.yml/badge.svg)](https://github.com/ryanphoke/slack-ai-assistant/actions/workflows/ci.yml)
+
+Your team asks questions in Slack, and the bot answers in a thread from your company docs. Each answer links to the exact document and section it came from. If the docs don't cover a question, the bot says *"I couldn't find that in our docs"* instead of guessing.
+
+![Asking the docs assistant a question in Slack and getting a cited answer](docs/demo.gif)
+
+**Stack:** Slack Bolt for Python (Socket Mode) · FastAPI + PostgreSQL/pgvector RAG backend ([rag-document-assistant](https://github.com/ryanphoke/rag-document-assistant)) · Claude API with built-in citations · Docker Compose · GitHub Actions
+
+---
+
+## Features
+
+- **Ask in Slack.** @mention the bot in any channel it's been added to, or send it a direct message.
+- **Threaded replies.** Channel answers go into a thread under the question, so channels stay readable. A follow-up question asked inside the thread is answered in the same thread.
+- **Citations that link to the source.** Each claim ends with a numbered marker, like `[1]`, that links straight to the cited document, down to the Markdown heading or PDF page. A *Sources* list follows the answer.
+- **Live answers.** The bot posts *"Searching the docs…"* right away, then edits that message as the answer streams in, so nobody stares at a silent channel for five seconds.
+- **No guessing.** There are three layers:
+  1. The backend's **relevance gate** skips the LLM call entirely when no passage is similar enough to the question.
+  2. Claude is told to answer **only from the retrieved passages**, and to reply with a fixed sentence when they don't contain the answer.
+  3. The bot **refuses any answer that cites nothing**, as a final check.
+
+  In every case the user sees the same plain reply: *"I couldn't find that in our docs, so I won't guess."*
+- **👍 / 👎 feedback.** Reactions on the bot's answers are logged to Postgres next to the question, the answer and the cited sources. Removing a reaction removes the vote. `python -m bot.report` lists the helpful rate, recent thumbs-down answers, and questions the docs couldn't answer, which is a to-do list for your documentation.
+- **No public URL needed.** Socket Mode connects out to Slack over a WebSocket, so the bot runs on a laptop or behind a firewall with no tunnel and no TLS setup.
+
+## How it works
+
+```mermaid
+flowchart LR
+  U[Slack user] -- "@docs-assistant question / DM" --> S[Slack]
+  S -- Socket Mode event --> B[Bolt bot]
+  B -- "1. placeholder in thread" --> S
+  B -- "2. POST /api/ask (SSE)" --> R[RAG backend<br/>FastAPI]
+  R -- hybrid search --> PG[(Postgres + pgvector)]
+  R -- passages as search_result blocks --> C[Claude API<br/>citations on]
+  R -- "text, citations, status" --> B
+  B -- "3. chat.update: answer + [n] links + Sources" --> S
+  U -- "👍 / 👎 reaction" --> S -- reaction event --> B -- feedback --> PG
+```
+
+1. The bot receives an `app_mention` or a direct-message event over Socket Mode and posts a placeholder reply in a thread.
+2. It sends the question to the RAG backend's streaming `/api/ask` endpoint. The backend runs hybrid search (vector plus BM25 keyword), drops passages below the similarity threshold, and sends the rest to Claude as `search_result` blocks with citations enabled.
+3. The bot folds the stream into an answer, converts Claude's Markdown to Slack `mrkdwn`, turns each citation into a numbered link (`DOCS_BASE_URL` + file name + `#heading` or `#page=N`), and edits the placeholder into the final message.
+4. Each reply is stored in `slack_answers`, keyed by its Slack message timestamp. When someone adds or removes a 👍 or 👎 on that message, `reaction_added` and `reaction_removed` events update `slack_feedback`.
+
+The backend is [rag-document-assistant](https://github.com/ryanphoke/rag-document-assistant), included as a git submodule. It is used unchanged; the bot only calls its HTTP API. Its README covers retrieval, the evals (20/20 retrieval, 99% of claims supported), and cost (about 2.5 cents per answer).
+
+## Quick start
+
+You need Docker, a Slack workspace where you can install apps, and a Claude API key.
+
+```bash
+git clone --recurse-submodules https://github.com/ryanphoke/slack-ai-assistant.git
+cd slack-ai-assistant
+cp .env.example .env     # then fill in the tokens (see Slack app setup below)
+docker compose up --build
+```
+
+The first build takes a few minutes, because the backend image includes PyTorch and the embedding model. On first start the backend indexes `data/docs/`. The bot waits for indexing to finish, then logs `Connecting to Slack (Socket Mode)…`. Now ask it something in Slack.
+
+If you cloned without `--recurse-submodules`, run `git submodule update --init` first.
+
+## Slack app setup
+
+This takes about five minutes. The included manifest sets every scope and event for you.
+
+1. Go to **https://api.slack.com/apps** and click **Create New App** > **From an app manifest**.
+2. Pick your workspace, then paste the contents of [`slack-app-manifest.yml`](slack-app-manifest.yml) (YAML tab) and click **Create**.
+3. **App-level token (Socket Mode).** Go to **Basic Information** > **App-Level Tokens** > **Generate Token and Scopes**. Name it `socket`, add the scope `connections:write`, and click **Generate**. Copy the `xapp-…` token into `.env` as `SLACK_APP_TOKEN`.
+4. **Install the app.** Go to **Install App** > **Install to Workspace** and click **Allow**. Copy the **Bot User OAuth Token** (`xoxb-…`) into `.env` as `SLACK_BOT_TOKEN`.
+5. **Claude key.** Put your key from https://console.anthropic.com in `.env` as `ANTHROPIC_API_KEY`.
+6. Start the stack (`docker compose up --build`).
+7. **Try it.**
+   - In a channel, type `/invite @docs-assistant`, then ask `@docs-assistant how much is the home office stipend?`
+   - Or open the app under **Apps** in the Slack sidebar and send it a direct message.
+
+What the manifest sets up, if you'd rather configure the app by hand:
+
+| Setting | Value |
+|---|---|
+| Socket Mode | Enabled |
+| Bot token scopes | `app_mentions:read`, `chat:write`, `im:history`, `im:read`, `im:write`, `reactions:read` |
+| Bot events | `app_mention`, `message.im`, `reaction_added`, `reaction_removed` |
+| App Home | Messages tab on, with "Allow users to send messages" checked |
+
+If the bot doesn't respond:
+- Check `docker compose logs bot`. A missing scope shows up there as `missing_scope`.
+- After changing scopes or events, reinstall the app (**Install App** > **Reinstall**).
+- In channels, the bot only sees messages that @mention it, and it must be a member of the channel.
+- If DMs say *"Sending messages to this app has been turned off"*, enable the Messages tab under **App Home**.
+
+## Using your own documents
+
+Put PDFs or Markdown files in `data/docs/`, then index them:
+
+```bash
+docker compose exec backend python -m app.ingest           # add new and changed files
+docker compose exec backend python -m app.ingest --reset   # rebuild the index from scratch
+```
+
+The demo documents describe **Brightwater Labs, a fictional company**: an employee handbook, an expense and travel policy, an IT and security policy, an onboarding guide and an on-call runbook. All of the details in them are made up.
+
+**Citation links.** By default, a citation links to `DOCS_BASE_URL` + the file name, which suits docs kept in a Git repository: Markdown citations jump to the heading, and PDF citations to the page. If your docs live elsewhere, map file names to URLs in `data/doc_links.json`:
+
+```json
+{
+  "Expense_and_Travel_Policy.md": "https://yourco.atlassian.net/wiki/spaces/FIN/pages/123/Expenses",
+  "Employee_Handbook.md": "https://www.notion.so/yourco/Handbook-abc123"
+}
+```
+
+## Feedback report
+
+```bash
+docker compose exec bot python -m bot.report
+```
+
+```
+Slack assistant feedback
+========================
+Questions:  42  (answered 35, not in docs 6, errors 1)
+Votes:      +21 / -3  (88% helpful)
+
+Recent thumbs-down (review these answers):
+  2026-12-07  -1  [answered] can I expense a train ticket upgrade?
+      cited: Expense & Travel Policy
+
+Not in the docs (candidates for new documentation):
+  2026-12-08  what's the dress code for customer visits?
+```
+
+The raw data is in two tables, `slack_answers` and `slack_feedback`. Answers record the question, the status, the cited documents with their links, the model, the cost and the latency. You can query them in the same database as the backend:
+
+```bash
+docker compose exec db psql -U rag -c "SELECT question, status, citations FROM slack_answers ORDER BY created_at DESC LIMIT 5"
+```
+
+## Configuration
+
+All settings are environment variables, set in `.env`. See [.env.example](.env.example).
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `SLACK_BOT_TOKEN` | – | Bot User OAuth Token (`xoxb-…`) |
+| `SLACK_APP_TOKEN` | – | App-level token with `connections:write` (`xapp-…`) |
+| `ANTHROPIC_API_KEY` | – | Used by the backend to call Claude |
+| `DOCS_BASE_URL` | this repo's `data/docs/` on GitHub | Base URL for citation links |
+| `REQUIRE_CITATIONS` | `true` | Treat an answer that cites nothing as "not found" |
+| `STREAM_UPDATE_SECONDS` | `1.2` | Seconds between live edits while an answer streams in; `0` posts only the final answer |
+| `MIN_SIMILARITY` | `0.60` | Backend relevance gate. Raise it for a stricter "not found" |
+| `CLAUDE_MODEL` / `CLAUDE_EFFORT` | `claude-opus-5-5` / `low` | The model the backend answers with |
+| `BACKEND_PORT` / `DB_PORT` | `8000` / `5433` | Host ports, if those are already in use (for example by the standalone RAG demo) |
+
+## Development
+
+```bash
+python -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
+pip install -r requirements.txt pytest ruff
+pytest -q          # 44 tests, no network: fake Slack client + scripted SSE backend
+ruff check .
+```
+
+To see what the bot would post, without Slack (the backend must be running):
+
+```bash
+python -m bot.ask "How much is the home office stipend?"
+python -m bot.ask --json "..."    # Block Kit JSON; paste it into Slack's Block Kit Builder
+```
+
+The bot can also run outside Docker against the dockerized backend. Set `RAG_API_URL=http://localhost:8000` and `DATABASE_URL=postgresql://rag:rag@localhost:5433/rag`, then run `python -m bot.app`.
+
+CI runs two jobs:
+- **Lint and unit tests.**
+- **Integration.** CI builds the full stack, indexes the docs, and checks that an off-topic question gets "I couldn't find that in our docs" through the real bot pipeline. The relevance gate stops that question before Claude, so CI needs no API key.
+
+### Project layout
+
+```
+bot/
+  app.py          Bolt wiring: events -> Assistant (Socket Mode entry point)
+  assistant.py    question and reaction handling (threading, placeholder, logging)
+  rag_client.py   streaming client for the backend's /api/ask (SSE)
+  formatting.py   Markdown -> Slack mrkdwn, citation links, Block Kit messages
+  links.py        cited source -> URL (base URL + anchor, or per-doc override)
+  storage.py      slack_answers / slack_feedback tables
+  ask.py          CLI: print the Slack message for a question
+  report.py       CLI: feedback report
+data/docs/        demo documents (fictional company)
+rag-document-assistant/   RAG backend (git submodule)
+slack-app-manifest.yml    one-paste Slack app configuration
+```
+
+## Recording the demo GIF
+
+1. Start the stack. In Slack, use a clean channel such as `#ask-the-docs`, with the sidebar collapsed and the window about 1000 × 700.
+2. Record the window with a screen recorder that exports GIFs, such as [ScreenToGif](https://www.screentogif.com/) (Windows), [Kap](https://getkap.co/) (macOS) or Peek (Linux).
+3. Ask `@docs-assistant How many vacation days do I get, and can I carry them over?`. Show the thread opening, the answer streaming in, the `[1]` citation, and the *Sources* list. Click a source to show it opening the document at the right heading.
+4. Optionally, ask something the docs don't cover, like `@docs-assistant what's our dress code?`, to show the "couldn't find that" reply. Then add a 👍 to the first answer.
+5. Trim the recording to about 20 seconds at 10–15 fps and save it as `docs/demo.gif`.
+
+Good demo questions for the sample docs:
+- How much is the home office stipend?
+- What's the hotel limit in London?
+- I lost my security key, what do I do?
+- How fast do I need to acknowledge an on-call page?
+- Can I use AI tools with customer data?
+
+## License
+
+MIT
